@@ -3,21 +3,23 @@
 Navigateur web Android minimal, construit sur le WebView système (Chromium).
 Cible : **Android 10 (API 29) et plus**, dont LineageOS 17.x.
 
-## Fonctionnalités actuelles (v0.1)
+## Fonctionnalités actuelles
 
 - Barre d'adresse : URL directe ou recherche (DuckDuckGo)
 - Retour, avancer, recharger, barre de progression
-- Téléchargements via `DownloadManager` (dossier Téléchargements)
+- **Onglets multiples** avec sélecteur
+- Menu : nouvel onglet, fermer l'onglet, recharger, à propos (version du WebView)
+- Téléchargements dans le dossier Téléchargements
 - Liens `mailto:`, `tel:`, etc. ouverts dans l'application appropriée
-- Durcissement : accès fichiers et multi-fenêtres désactivés, contenu mixte bloqué, cookies tiers refusés
-- Mode sombre algorithmique si le WebView système le supporte
+- Durcissement du WebView : accès fichiers et multi-fenêtres désactivés, contenu mixte bloqué, cookies tiers refusés
+- Mode sombre si le WebView le permet
 - Brume peut être choisi comme navigateur par défaut
 
-## Limites connues
+## Documentation
 
-- Un seul onglet.
-- Pas de bloqueur de publicités ni de traqueurs pour l'instant.
-- Pas de mode privé ni d'effacement des données à la fermeture.
+- [Journal de bord](docs/JOURNAL.md) : ce qui est fait, les problèmes rencontrés, la suite
+- [Architecture](docs/ARCHITECTURE.md) : structure du code et choix techniques
+- [CI](docs/CI.md) : builds, releases, tests sur Android 10, secrets
 
 ## Compiler
 
@@ -29,13 +31,11 @@ gradle assembleDebug
 
 Le dépôt n'inclut pas de wrapper Gradle : la CI utilise Gradle 8.9 installé.
 
-## Releases et logs (CI)
+## Releases et logs
 
-- Chaque push sur `main` met à jour la pré-release **dev** avec `brume-dev.apk`.
-- Chaque tag `vX.Y.Z` crée une release avec `brume-X.Y.Z.apk`.
-- Les logs de build sont committés dans [`logs/`](logs/) après chaque build sur `main`, et archivés comme artefact GitHub Actions.
-
-Secrets optionnels pour une signature stable : `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Sans eux, l'APK est signé avec la clé debug.
+- Chaque push sur `main` met à jour la pré-release **dev** (`brume-dev.apk`).
+- Chaque tag `vX.Y.Z` crée une release (`brume-X.Y.Z.apk`).
+- Les logs de build sont dans [`logs/`](logs/) ; les captures d'écran de l'émulateur Android 10 sont dans les artefacts de la CI.
 
 ## Licence
 

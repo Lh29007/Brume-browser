@@ -6,6 +6,7 @@ on:
     tags: ['v*']
     paths-ignore:
       - 'logs/**'
+      - 'docs/**'
       - '**.md'
   pull_request:
   workflow_dispatch:
@@ -76,7 +77,6 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          mkdir -p logs
           STAMP=$(date -u +%Y%m%dT%H%M%SZ)
           LOG="logs/build-run${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}-${STAMP}.log"
           echo "log=$LOG" >> "$GITHUB_OUTPUT"
@@ -135,3 +135,65 @@ jobs:
             -f message="chore(logs): $(basename "$LOG_FILE") [skip ci]" \
             -f branch=main \
             -f content="$(base64 -w0 "$LOG_FILE")"
+
+  # Tests instrumentés sur un vrai système Android 10 (émulateur API 29), capture d'écran et logcat.
+  android10-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Récupérer les sources (archive du commit)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -o "$RUNNER_TEMP/src.tar.gz" \
+            "https://api.github.com/repos/${{ github.repository }}/tarball/${{ github.sha }}"
+          tar -xzf "$RUNNER_TEMP/src.tar.gz" --strip-components=1
+          mkdir -p logs screenshots
+
+      - name: Activer KVM (accélération de l'émulateur)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Tests sur Android 10 (API 29)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            set +e
+            gradle --no-daemon --console=plain connectedDebugAndroidTest 2>&1 | tee "logs/tests-run${GITHUB_RUN_NUMBER}.log"
+            STATUS=${PIPESTATUS[0]}
+            # Capture de l'écran principal et du logcat pour vérification à distance
+            adb shell am start -n com.lh.brume/.MainActivity
+            sleep 15
+            adb shell screencap -p /sdcard/brume.png
+            adb pull /sdcard/brume.png "screenshots/android10-run${GITHUB_RUN_NUMBER}.png"
+            adb logcat -d > "logs/logcat-run${GITHUB_RUN_NUMBER}.log"
+            exit $STATUS
+
+      - name: Archiver les résultats (captures, logs, rapports)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android10-results-${{ github.run_number }}
+          path: |
+            screenshots/
+            logs/
+            app/build/reports/androidTests/
+          if-no-files-found: ignore

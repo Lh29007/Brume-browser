@@ -5,6 +5,16 @@
     <string name="back">Retour</string>
     <string name="forward">Avancer</string>
     <string name="reload">Recharger</string>
+    <string name="menu">Menu</string>
+    <string name="new_tab">Nouvel onglet</string>
+    <string name="tabs_title">Onglets</string>
+    <string name="menu_new_tab">Nouvel onglet</string>
+    <string name="menu_close_tab">Fermer l\'onglet</string>
+    <string name="menu_reload">Recharger</string>
+    <string name="menu_about">À propos</string>
+    <string name="about_text">Brume %1$s\nWebView : %2$s</string>
+    <string name="webview_unknown">introuvable</string>
+    <string name="page_not_found">Page introuvable</string>
     <string name="no_app_for_link">Aucune application pour ouvrir ce lien</string>
     <string name="download_started">Téléchargement : %1$s</string>
 </resources>
