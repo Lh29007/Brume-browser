@@ -124,12 +124,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          LOG_FILE: ${{ steps.build.outputs.log }}
         run: |
-          shopt -s nullglob
-          for f in logs/*.log; do
-            echo "Commit de $f"
-            gh api -X PUT "repos/${{ github.repository }}/contents/$f" \
-              -f message="chore(logs): $(basename "$f") [skip ci]" \
-              -f branch=main \
-              -f content="$(base64 -w0 "$f")"
-          done
+          # Seul le log de CE run est committé (les anciens sont déjà dans le dépôt)
+          if [ -z "$LOG_FILE" ] || [ ! -f "$LOG_FILE" ]; then
+            echo "Pas de log à committer."
+            exit 0
+          fi
+          gh api -X PUT "repos/${{ github.repository }}/contents/$LOG_FILE" \
+            -f message="chore(logs): $(basename "$LOG_FILE") [skip ci]" \
+            -f branch=main \
+            -f content="$(base64 -w0 "$LOG_FILE")"
