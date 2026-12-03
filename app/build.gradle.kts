@@ -17,7 +17,7 @@ android {
         minSdk = 29
         targetSdk = 34
         versionCode = System.getenv("BRUME_VERSION_CODE")?.toIntOrNull() ?: 1
-        versionName = System.getenv("BRUME_VERSION_NAME") ?: "0.1.0-dev"
+        versionName = System.getenv("BRUME_VERSION_NAME") ?: "0.10-beta"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
