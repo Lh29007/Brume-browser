@@ -177,15 +177,20 @@ jobs:
           disable-animations: true
           script: |
             set +e
-            gradle --no-daemon --console=plain connectedDebugAndroidTest 2>&1 | tee "logs/tests-run${GITHUB_RUN_NUMBER}.log"
-            STATUS=${PIPESTATUS[0]}
-            # Capture de l'écran principal et du logcat pour vérification à distance
+            TEST_LOG="logs/tests-run${GITHUB_RUN_NUMBER}.log"
+            # Le script de l'action est exécuté par /bin/sh : pas de PIPESTATUS (spécifique à Bash).
+            # Rediriger dans un fichier permet de récupérer le code retour Gradle de façon POSIX.
+            gradle --no-daemon --console=plain connectedDebugAndroidTest > "$TEST_LOG" 2>&1
+            STATUS=$?
+            cat "$TEST_LOG"
+
+            # Capture de l'écran principal et du logcat même si les tests échouent.
             adb shell am start -n com.lh.brume/.MainActivity
             sleep 15
             adb shell screencap -p /sdcard/brume.png
             adb pull /sdcard/brume.png "screenshots/android10-run${GITHUB_RUN_NUMBER}.png"
             adb logcat -d > "logs/logcat-run${GITHUB_RUN_NUMBER}.log"
-            exit $STATUS
+            exit "$STATUS"
 
       - name: Archiver les résultats (captures, logs, rapports)
         if: always()
