@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Brume</string>
+    <string name="url_hint">Adresse ou recherche</string>
+    <string name="back">Retour</string>
+    <string name="forward">Avancer</string>
+    <string name="reload">Recharger</string>
+    <string name="no_app_for_link">Aucune application pour ouvrir ce lien</string>
+    <string name="download_started">Téléchargement : %1$s</string>
+</resources>
