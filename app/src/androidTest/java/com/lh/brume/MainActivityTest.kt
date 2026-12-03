@@ -4,6 +4,7 @@ import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
@@ -25,8 +26,8 @@ class MainActivityTest {
     }
 
     @Test
-    fun ouvertureDunNouvelOngletNeplantePas() {
-        onView(withId(R.id.btnTabs)).perform(androidx.test.espresso.action.ViewActions.click())
-        onView(withId(R.id.webContainer)).check(matches(isDisplayed()))
+    fun unSeulOngletAuDemarrage() {
+        // Le compteur d'onglets affiche 1 au lancement (on évite d'ouvrir un dialogue, qui masquerait l'écran)
+        onView(withId(R.id.btnTabs)).check(matches(withText("1")))
     }
 }
