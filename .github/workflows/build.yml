@@ -21,8 +21,8 @@ concurrency:
 env:
   # Code de version : numéro de run GitHub (toujours croissant, requis par Android)
   BRUME_VERSION_CODE: ${{ github.run_number }}
-  # Tag v1.2.3 -> "v1.2.3", sinon "0.1.0-dev.<run>"
-  BRUME_VERSION_NAME: ${{ github.ref_type == 'tag' && github.ref_name || format('0.1.0-dev.{0}', github.run_number) }}
+  # Tag vX -> nom du tag ; branche main -> version beta courante.
+  BRUME_VERSION_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '0.10-beta' }}
 
 jobs:
   build:
@@ -98,11 +98,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          cp "${{ steps.apk.outputs.path }}" brume-dev.apk
-          gh release view dev >/dev/null 2>&1 || gh release create dev \
-            --prerelease --title "Dev (main)" \
-            --notes "Build automatique de la branche main. Remplacé à chaque push."
-          gh release upload dev brume-dev.apk --clobber
+          gh release view dev >/dev/null 2>&1 || gh release create dev --prerelease
+          gh release edit dev --prerelease \
+            --title "Brume 0.10 — Initial Release Beta" \
+            --notes "## Brume 0.10 Beta 🌫️
+
+          Première version bêta de Brume : un petit navigateur Android qui prend son envol.
+
+          - Navigation WebView et gestion des onglets
+          - User-Agent Firefox Android
+          - Téléchargements et ouverture des liens externes
+          - Réglages de sécurité WebView de base
+
+          **Avis important :** c'est une bêta. Il peut rester des bugs ; ils sont probablement en train de prendre le brouillard pour une couverture.
+
+          APK reconstruit automatiquement depuis la branche main."
+          gh release upload dev "${{ steps.apk.outputs.path }}" --clobber
 
       - name: Publier la release (tag v*)
         if: success() && startsWith(github.ref, 'refs/tags/v')
