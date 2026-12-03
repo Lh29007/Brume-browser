@@ -44,7 +44,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnReload: ImageButton
     private lateinit var btnTabs: TextView
     private lateinit var btnMenu: ImageButton
-    private var selectedUserAgent: String? = null
 
     private val currentWebView: WebView?
         get() = tabs.current?.webView
@@ -54,8 +53,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         bindViews()
-        selectedUserAgent = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getString(KEY_USER_AGENT, null)
         tabs = TabManager(webContainer)
         configureControls()
 
@@ -171,7 +168,7 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = selectedUserAgent ?: WebSettings.getDefaultUserAgent(this@MainActivity)
+            userAgentString = USER_AGENT_FIREFOX_ANDROID
         }
 
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
@@ -231,7 +228,6 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.menu_new_tab),
             getString(R.string.menu_close_tab),
             getString(R.string.menu_reload),
-            getString(R.string.menu_user_agent),
             getString(R.string.menu_about)
         )
         AlertDialog.Builder(this)
@@ -240,93 +236,11 @@ class MainActivity : AppCompatActivity() {
                     0 -> openTab(null)
                     1 -> closeCurrentTab()
                     2 -> currentWebView?.reload()
-                    3 -> showUserAgentDialog()
-                    4 -> showAbout()
+                    3 -> showAbout()
                 }
                 refreshUi()
             }
             .show()
-    }
-
-    /** Choix du profil User-Agent, mémorisé pour les prochains lancements. */
-    private fun showUserAgentDialog() {
-        val labels = arrayOf(
-            getString(R.string.ua_default),
-            getString(R.string.ua_chrome_android),
-            getString(R.string.ua_firefox_android),
-            getString(R.string.ua_safari_iphone),
-            getString(R.string.ua_safari_ipad),
-            getString(R.string.ua_chrome_windows),
-            getString(R.string.ua_safari_macos),
-            getString(R.string.ua_custom)
-        )
-        val currentIndex = when (selectedUserAgent) {
-            null -> 0
-            USER_AGENT_CHROME_ANDROID -> 1
-            USER_AGENT_FIREFOX_ANDROID -> 2
-            USER_AGENT_SAFARI_IPHONE -> 3
-            USER_AGENT_SAFARI_IPAD -> 4
-            USER_AGENT_CHROME_WINDOWS -> 5
-            USER_AGENT_SAFARI_MACOS -> 6
-            else -> 7
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.menu_user_agent)
-            .setSingleChoiceItems(labels, currentIndex) { dialog, which ->
-                dialog.dismiss()
-                when (which) {
-                    0 -> setUserAgent(null)
-                    1 -> setUserAgent(USER_AGENT_CHROME_ANDROID)
-                    2 -> setUserAgent(USER_AGENT_FIREFOX_ANDROID)
-                    3 -> setUserAgent(USER_AGENT_SAFARI_IPHONE)
-                    4 -> setUserAgent(USER_AGENT_SAFARI_IPAD)
-                    5 -> setUserAgent(USER_AGENT_CHROME_WINDOWS)
-                    6 -> setUserAgent(USER_AGENT_SAFARI_MACOS)
-                    7 -> showCustomUserAgentDialog()
-                }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    private fun showCustomUserAgentDialog() {
-        val input = EditText(this).apply {
-            hint = getString(R.string.ua_custom_hint)
-            setSingleLine(true)
-            setText(selectedUserAgent.orEmpty())
-            setSelection(text.length)
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.ua_custom_title)
-            .setView(input)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val value = input.text.toString().trim()
-                if (value.isBlank()) {
-                    Toast.makeText(this, R.string.ua_custom_empty, Toast.LENGTH_SHORT).show()
-                } else {
-                    setUserAgent(value)
-                }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    private fun setUserAgent(userAgent: String?) {
-        selectedUserAgent = userAgent
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_USER_AGENT, userAgent)
-            .apply()
-
-        val effectiveUserAgent = userAgent ?: WebSettings.getDefaultUserAgent(this)
-        tabs.tabs.forEach { tab ->
-            tab.webView.settings.userAgentString = effectiveUserAgent
-            tab.webView.reload()
-        }
-        Toast.makeText(
-            this,
-            if (userAgent == null) R.string.ua_reset else R.string.ua_applied,
-            Toast.LENGTH_SHORT
-        ).show()
     }
 
     private fun showAbout() {
@@ -419,20 +333,7 @@ class MainActivity : AppCompatActivity() {
         private const val SEARCH_URL = "https://duckduckgo.com/?q="
         private const val KEY_URLS = "tab_urls"
         private const val KEY_CURRENT = "tab_current"
-        private const val PREFS_NAME = "brume_settings"
-        private const val KEY_USER_AGENT = "user_agent"
-
-        private const val USER_AGENT_CHROME_ANDROID =
-            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private const val USER_AGENT_FIREFOX_ANDROID =
             "Mozilla/5.0 (Android 10; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0"
-        private const val USER_AGENT_SAFARI_IPHONE =
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-        private const val USER_AGENT_SAFARI_IPAD =
-            "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-        private const val USER_AGENT_CHROME_WINDOWS =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        private const val USER_AGENT_SAFARI_MACOS =
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
     }
 }
