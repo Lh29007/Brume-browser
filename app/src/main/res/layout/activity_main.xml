@@ -37,7 +37,7 @@
                 android:contentDescription="@string/forward"
                 android:src="@android:drawable/ic_media_next" />
 
-            <EditText
+            <AutoCompleteTextView
                 android:id="@+id/urlBar"
                 android:layout_width="0dp"
                 android:layout_height="44dp"

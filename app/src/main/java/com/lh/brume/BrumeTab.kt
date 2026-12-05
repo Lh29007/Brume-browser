@@ -26,4 +26,7 @@ class BrumeTab(url: String?) {
 
     /** Ordre d'utilisation, pour libérer en premier les onglets les moins utilisés. */
     var lastUsed: Long = 0L
+
+    /** Onglet privé : aucune visite n'est enregistrée dans l'historique. */
+    var isPrivate: Boolean = false
 }

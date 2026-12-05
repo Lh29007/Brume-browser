@@ -1,10 +1,13 @@
 package com.lh.brume
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -17,14 +20,19 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.EditText
+import android.widget.ArrayAdapter
+import android.widget.AutoCompleteTextView
+import android.widget.Filter
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.PopupMenu
@@ -32,13 +40,16 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.addTextChangedListener
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.google.android.material.button.MaterialButton
+import java.io.ByteArrayInputStream
 import java.net.URLEncoder
 
 class MainActivity : AppCompatActivity() {
@@ -51,8 +62,30 @@ class MainActivity : AppCompatActivity() {
     /** Compteur d'utilisation, pour savoir quels onglets cachés libérer en premier. */
     private var useCounter = 0L
 
+    /** Vrai dès qu'un onglet privé a été ouvert : les données sont alors effacées à la fermeture. */
+    private var privateUsed = false
+
+    /** Demande de permission en attente de la réponse de l'utilisateur. */
+    private var pendingPermission: PermissionRequest? = null
+
+    private val db: BrumeDb by lazy { BrumeDb(applicationContext) }
+
+    /** Liste de blocage, lue depuis les assets à la première requête. */
+    private val blocklist: Blocklist by lazy {
+        assets.open("blocklist.txt").bufferedReader().useLines { Blocklist.parse(it) }
+    }
+
+    private val suggestionAdapter: SuggestionAdapter by lazy { SuggestionAdapter(this) }
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        pendingPermission?.let { grantAllowedResources(it) }
+        pendingPermission = null
+    }
+
     private lateinit var webContainer: FrameLayout
-    private lateinit var urlBar: EditText
+    private lateinit var urlBar: AutoCompleteTextView
     private lateinit var progress: ProgressBar
     private lateinit var btnBack: ImageButton
     private lateinit var btnForward: ImageButton
@@ -94,7 +127,7 @@ class MainActivity : AppCompatActivity() {
 
         val savedUrls = savedInstanceState?.getStringArrayList(KEY_URLS)
         if (!savedUrls.isNullOrEmpty()) {
-            // Restauration paresseuse : on crée les onglets sans WebView, seul l'onglet affiché est chargé
+            // Restauration paresseuse : onglets créés sans WebView, seul l'onglet affiché est chargé
             savedUrls.forEach { saved -> tabs.add(BrumeTab(saved.ifEmpty { null })) }
             val index = savedInstanceState?.getInt(KEY_CURRENT, 0) ?: 0
             tabs.all.getOrNull(index)?.let { showTab(it) }
@@ -122,8 +155,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Pression mémoire : Android demande de libérer de la RAM (ou l'app est passée en arrière-plan).
-     * On libère tous les onglets cachés ; ils seront rechargés depuis leur historique à l'affichage.
+     * Pression mémoire : on libère les onglets cachés ; ils seront rechargés
+     * depuis leur historique à l'affichage.
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
@@ -142,6 +175,9 @@ class MainActivity : AppCompatActivity() {
         tabs.all.forEach { releaseWebView(it) }
         tabs.clear()
         shownTab = null
+        // Mode privé : cookies et stockage des sites sont effacés à la fermeture de l'app
+        if (privateUsed && isFinishing) clearCookiesAndStorage()
+        db.close()
         super.onDestroy()
     }
 
@@ -187,6 +223,17 @@ class MainActivity : AppCompatActivity() {
         tabGrid.layoutManager = GridLayoutManager(this, 2)
         tabGrid.adapter = gridAdapter
 
+        // Suggestions tirées de l'historique, affichées pendant la saisie
+        urlBar.threshold = 1
+        urlBar.setAdapter(suggestionAdapter)
+        urlBar.addTextChangedListener { text ->
+            if (urlBar.hasFocus()) updateSuggestions(text?.toString().orEmpty())
+        }
+        urlBar.setOnItemClickListener { _, _, position, _ ->
+            navigate(suggestionAdapter.getItem(position) ?: return@setOnItemClickListener)
+            urlBar.clearFocus()
+        }
+
         urlBar.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
                 navigate(urlBar.text.toString())
@@ -198,11 +245,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateSuggestions(query: String) {
+        suggestionAdapter.setItems(if (query.length < 2) emptyList() else db.suggestions(query))
+    }
+
     // ---------------------------------------------------------------- Onglets
 
     /** Crée un onglet et l'affiche. url = null crée un onglet vide. */
-    private fun openTab(url: String?): BrumeTab {
+    private fun openTab(url: String?, isPrivate: Boolean = false): BrumeTab {
         val tab = BrumeTab(url?.let { normalize(it) })
+        tab.isPrivate = isPrivate
+        if (isPrivate) privateUsed = true
         tabs.add(tab)
         showTab(tab)
         return tab
@@ -258,10 +311,7 @@ class MainActivity : AppCompatActivity() {
         return webView
     }
 
-    /**
-     * Garde au plus MAX_HIDDEN_WEBVIEWS WebView cachés en mémoire.
-     * Les plus anciens sont libérés, leur historique est sauvegardé.
-     */
+    /** Garde au plus MAX_HIDDEN_WEBVIEWS WebView cachés en mémoire. */
     private fun limitLiveWebViews() {
         val hiddenLive = tabs.all
             .filter { it.webView != null && it !== shownTab }
@@ -272,10 +322,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Libère le WebView d'un onglet caché en gardant son historique (et son aperçu).
-     * Il sera recréé et restauré à la prochaine ouverture.
-     */
+    /** Libère le WebView d'un onglet caché en gardant son historique et son aperçu. */
     private fun discardTab(tab: BrumeTab) {
         val webView = tab.webView ?: return
         webView.url?.takeUnless { it == BLANK }?.let { tab.url = it }
@@ -297,6 +344,7 @@ class MainActivity : AppCompatActivity() {
         val wasShown = tab === shownTab
         tabs.remove(tab)
         releaseWebView(tab)
+        tab.savedState = null
         tab.thumbnail?.recycle()
         tab.thumbnail = null
         if (wasShown) shownTab = null
@@ -323,6 +371,7 @@ class MainActivity : AppCompatActivity() {
         shownTab = null
         all.forEach { tab ->
             releaseWebView(tab)
+            tab.savedState = null
             tab.thumbnail?.recycle()
             tab.thumbnail = null
         }
@@ -388,16 +437,72 @@ class MainActivity : AppCompatActivity() {
     private fun showMenu() {
         val popup = PopupMenu(this, btnMenu)
         popup.menuInflater.inflate(R.menu.main_menu, popup.menu)
+        val isFavorite = shownTab?.url?.let { db.isFavorite(it) } == true
+        popup.menu.findItem(R.id.menu_favorite)
+            .setTitle(if (isFavorite) R.string.menu_favorite_remove else R.string.menu_favorite_add)
+
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.menu_new_tab -> openTab(null)
+                R.id.menu_new_private_tab -> openTab(null, isPrivate = true)
                 R.id.menu_close_tab -> shownTab?.let { closeTab(it) }
                 R.id.menu_reload -> shownTab?.webView?.reload()
+                R.id.menu_favorite -> toggleFavorite()
+                R.id.menu_favorites -> showEntries(R.string.menu_favorites, db.favorites(), R.string.favorites_empty)
+                R.id.menu_history -> showEntries(R.string.menu_history, db.history(), R.string.history_empty)
+                R.id.menu_clear_data -> confirmClearData()
                 R.id.menu_about -> showAbout()
             }
             true
         }
         popup.show()
+    }
+
+    private fun toggleFavorite() {
+        val tab = shownTab ?: return
+        val url = tab.url ?: return
+        val nowFavorite = db.toggleFavorite(url, tab.title)
+        Toast.makeText(
+            this,
+            if (nowFavorite) R.string.favorite_added else R.string.favorite_removed,
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /** Liste (favoris ou historique) ; choisir une entrée l'ouvre dans l'onglet affiché. */
+    private fun showEntries(titleRes: Int, entries: List<BrumeDb.Entry>, emptyRes: Int) {
+        if (entries.isEmpty()) {
+            Toast.makeText(this, emptyRes, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = entries.map { it.title.ifBlank { it.url } }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(titleRes)
+            .setItems(labels) { _, which -> navigate(entries[which].url) }
+            .show()
+    }
+
+    private fun confirmClearData() {
+        AlertDialog.Builder(this)
+            .setMessage(R.string.confirm_clear_data)
+            .setPositiveButton(R.string.confirm_yes) { _, _ -> clearBrowsingData() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Efface historique, cookies, stockage des sites et cache. Les onglets ouverts restent. */
+    private fun clearBrowsingData() {
+        clearCookiesAndStorage()
+        shownTab?.webView?.clearCache(true)
+        tabs.all.forEach { it.savedState = null }
+        db.clearHistory()
+        Toast.makeText(this, R.string.data_cleared, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun clearCookiesAndStorage() {
+        CookieManager.getInstance().removeAllCookies(null)
+        CookieManager.getInstance().flush()
+        WebStorage.getInstance().deleteAllData()
     }
 
     private fun showAbout() {
@@ -413,6 +518,57 @@ class MainActivity : AppCompatActivity() {
             .setMessage(getString(R.string.about_text, BuildConfig.VERSION_NAME, webViewInfo))
             .setPositiveButton(android.R.string.ok, null)
             .show()
+    }
+
+    // ---------------------------------------------------------------- Permissions des sites
+
+    /** Demande de caméra ou de micro d'un site : confirmation de l'utilisateur, puis permission Android. */
+    private fun askSitePermission(request: PermissionRequest) {
+        val site = request.origin.host ?: request.origin.toString()
+        val labels = request.resources.joinToString(", ") { resource ->
+            when (resource) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> getString(R.string.perm_camera)
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> getString(R.string.perm_microphone)
+                else -> resource
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.perm_title, site))
+            .setMessage(getString(R.string.perm_message, labels))
+            .setPositiveButton(R.string.allow) { _, _ -> requestAndroidPermissions(request) }
+            .setNegativeButton(R.string.deny) { _, _ -> request.deny() }
+            .setOnCancelListener { request.deny() }
+            .show()
+    }
+
+    private fun requestAndroidPermissions(request: PermissionRequest) {
+        pendingPermission?.deny()
+        pendingPermission = request
+        val missing = request.resources
+            .mapNotNull { androidPermissionFor(it) }
+            .distinct()
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            grantAllowedResources(request)
+        } else {
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    /** Accorde les ressources dont la permission Android est accordée ; refuse le reste. */
+    private fun grantAllowedResources(request: PermissionRequest) {
+        val allowed = request.resources.filter { resource ->
+            val permission = androidPermissionFor(resource)
+            permission == null || checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        }
+        if (allowed.isEmpty()) request.deny() else request.grant(allowed.toTypedArray())
+        if (pendingPermission === request) pendingPermission = null
+    }
+
+    private fun androidPermissionFor(resource: String): String? = when (resource) {
+        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+        else -> null
     }
 
     // ---------------------------------------------------------------- WebView
@@ -459,6 +615,11 @@ class MainActivity : AppCompatActivity() {
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 tab.title = title.orEmpty()
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                // Seul l'onglet affiché peut demander une permission, en la faisant confirmer
+                if (tab !== shownTab) request.deny() else askSitePermission(request)
             }
         }
 
@@ -516,6 +677,14 @@ class MainActivity : AppCompatActivity() {
             return true
         }
 
+        /** Bloqueur : les ressources (scripts, images, pixels) venant d'un domaine listé sont vidées. */
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (!request.isForMainFrame && blocklist.isBlocked(request.url.host)) {
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+            return null
+        }
+
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             tab.url = url.takeUnless { it == BLANK }
             if (tab === shownTab) refreshUi()
@@ -523,6 +692,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun onPageFinished(view: WebView, url: String) {
             tab.url = url.takeUnless { it == BLANK }
+            if (!tab.isPrivate && tab.url != null) db.recordVisit(url, view.title.orEmpty())
             if (tab === shownTab) refreshUi()
         }
 
@@ -532,6 +702,35 @@ class MainActivity : AppCompatActivity() {
                 val html = "<html><body style=\"font-family:sans-serif;padding:16px\">" +
                     "<h2>${getString(R.string.page_not_found)}</h2><p>$message</p></body></html>"
                 view.loadDataWithBaseURL(request.url.toString(), html, "text/html", "utf-8", null)
+            }
+        }
+    }
+
+    /** Liste déroulante des suggestions. Le filtrage est déjà fait par la base : pas de filtre Android. */
+    private class SuggestionAdapter(context: Context) :
+        ArrayAdapter<String>(context, android.R.layout.simple_dropdown_item_1line) {
+
+        private val items = mutableListOf<String>()
+
+        fun setItems(newItems: List<String>) {
+            items.clear()
+            items.addAll(newItems)
+            notifyDataSetChanged()
+        }
+
+        override fun getCount(): Int = items.size
+
+        override fun getItem(position: Int): String = items[position]
+
+        override fun getFilter(): Filter = object : Filter() {
+            override fun performFiltering(constraint: CharSequence?): FilterResults =
+                FilterResults().apply {
+                    values = items
+                    count = items.size
+                }
+
+            override fun publishResults(constraint: CharSequence?, results: FilterResults?) {
+                notifyDataSetChanged()
             }
         }
     }

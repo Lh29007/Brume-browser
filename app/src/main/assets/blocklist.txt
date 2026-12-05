@@ -1,0 +1,22 @@
+# Liste de blocage de Brume : un domaine par ligne (les sous-domaines sont bloqués aussi).
+# Rédigée par les auteurs de Brume ; elle est volontairement courte.
+# Pour une liste plus complète, choisir une source dont la licence est compatible avec celle de l'app.
+doubleclick.net
+googlesyndication.com
+googleadservices.com
+google-analytics.com
+scorecardresearch.com
+adnxs.com
+criteo.com
+taboola.com
+outbrain.com
+hotjar.com
+amazon-adsystem.com
+moatads.com
+quantserve.com
+pubmatic.com
+rubiconproject.com
+openx.net
+smartadserver.com
+adsrvr.org
+advertising.com

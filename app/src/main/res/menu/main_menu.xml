@@ -1,15 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:id="@+id/menu_new_tab"
-        android:title="@string/menu_new_tab" />
-    <item
-        android:id="@+id/menu_close_tab"
-        android:title="@string/menu_close_tab" />
-    <item
-        android:id="@+id/menu_reload"
-        android:title="@string/menu_reload" />
-    <item
-        android:id="@+id/menu_about"
-        android:title="@string/menu_about" />
+    <item android:id="@+id/menu_new_tab" android:title="@string/menu_new_tab" />
+    <item android:id="@+id/menu_new_private_tab" android:title="@string/menu_new_private_tab" />
+    <item android:id="@+id/menu_close_tab" android:title="@string/menu_close_tab" />
+    <item android:id="@+id/menu_reload" android:title="@string/menu_reload" />
+    <item android:id="@+id/menu_favorite" android:title="@string/menu_favorite_add" />
+    <item android:id="@+id/menu_favorites" android:title="@string/menu_favorites" />
+    <item android:id="@+id/menu_history" android:title="@string/menu_history" />
+    <item android:id="@+id/menu_clear_data" android:title="@string/menu_clear_data" />
+    <item android:id="@+id/menu_about" android:title="@string/menu_about" />
 </menu>

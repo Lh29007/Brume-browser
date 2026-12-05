@@ -37,7 +37,8 @@ class TabGridAdapter(
         val ctx = holder.itemView.context
         val density = ctx.resources.displayMetrics.density
 
-        holder.title.text = tab.title.ifBlank { tab.url ?: ctx.getString(R.string.new_tab) }
+        val label = tab.title.ifBlank { tab.url ?: ctx.getString(R.string.new_tab) }
+        holder.title.text = if (tab.isPrivate) ctx.getString(R.string.private_tab_label) + label else label
         holder.thumb.setImageBitmap(tab.thumbnail)
 
         // L'onglet actif a un contour violet épais
