@@ -58,6 +58,9 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Tests unitaires (logique des onglets)
+        run: gradle --no-daemon --console=plain testDebugUnitTest
+
       - name: Restore signing key (optionnel)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}

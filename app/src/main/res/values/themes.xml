@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Brume" parent="Theme.AppCompat.DayNight.NoActionBar" />
+    <!-- Material 3 : composants modernes, clair/sombre automatique, couleur de marque en primaire -->
+    <style name="Theme.Brume" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/brume_purple</item>
+        <item name="colorOnPrimary">@android:color/white</item>
+    </style>
 </resources>

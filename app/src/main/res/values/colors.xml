@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="brume_purple">#6A1B9A</color>
+    <color name="brume_urlbar">#F1EAF7</color>
+    <color name="brume_thumb_bg">#FFFFFF</color>
 </resources>

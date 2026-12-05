@@ -6,11 +6,14 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.text.Html
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.URLUtil
@@ -23,19 +26,27 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
+import com.google.android.material.button.MaterialButton
 import java.net.URLEncoder
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var tabs: TabManager
+    private val tabs = TabStore<BrumeTab>()
+
+    /** Onglet actuellement attaché à l'écran (peut différer de tabs.current pendant une transition). */
+    private var shownTab: BrumeTab? = null
+
     private lateinit var webContainer: FrameLayout
     private lateinit var urlBar: EditText
     private lateinit var progress: ProgressBar
@@ -44,61 +55,75 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnReload: ImageButton
     private lateinit var btnTabs: TextView
     private lateinit var btnMenu: ImageButton
+    private lateinit var overview: View
+    private lateinit var btnOverviewClose: ImageButton
+    private lateinit var btnCloseAll: MaterialButton
+    private lateinit var btnNewTabOverview: MaterialButton
+    private lateinit var tabGrid: RecyclerView
+    private lateinit var gridAdapter: TabGridAdapter
 
-    private val currentWebView: WebView?
-        get() = tabs.current?.webView
+    private val isOverviewOpen: Boolean
+        get() = overview.visibility == View.VISIBLE
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         bindViews()
-        tabs = TabManager(webContainer)
         configureControls()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                val wv = currentWebView
-                if (wv != null && wv.canGoBack()) {
-                    wv.goBack()
-                } else {
-                    // Laisse le système gérer le retour (fermer l'activité)
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                    isEnabled = true
+                val webView = shownTab?.webView
+                when {
+                    isOverviewOpen -> hideOverview()
+                    webView != null && webView.canGoBack() -> webView.goBack()
+                    else -> {
+                        // Laisse le système gérer le retour (fermer l'activité)
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
                 }
             }
         })
 
-        // Restauration : on recharge les URL des onglets (l'historique de chaque onglet n'est pas conservé)
-        val savedUrls = savedInstanceState?.getStringArrayList(KEY_URLS).orEmpty()
-        if (savedUrls.isNotEmpty()) {
-            savedUrls.forEach { openTab(it) }
+        val savedUrls = savedInstanceState?.getStringArrayList(KEY_URLS)
+        if (!savedUrls.isNullOrEmpty()) {
+            // Restauration : chaque onglet est rechargé à partir de son URL (l'historique interne est perdu)
+            savedUrls.forEach { saved -> openTab(saved.ifEmpty { null }) }
             val index = savedInstanceState?.getInt(KEY_CURRENT, 0) ?: 0
-            tabs.tabs.getOrNull(index)?.let { tabs.select(it) }
+            tabs.all.getOrNull(index)?.let { showTab(it) }
         } else {
             openTab(intent.dataString ?: HOME_PAGE)
         }
-        refreshUi()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.dataString?.let {
-            currentWebView?.loadUrl(normalize(it))
-            refreshUi()
-        }
+        intent.dataString?.let { navigate(it) }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        shownTab?.webView?.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        shownTab?.webView?.onResume()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        val urls = tabs.tabs.map { it.webView.url ?: HOME_PAGE }
-        outState.putStringArrayList(KEY_URLS, ArrayList(urls))
-        outState.putInt(KEY_CURRENT, tabs.tabs.indexOf(tabs.current).coerceAtLeast(0))
+        outState.putStringArrayList(KEY_URLS, ArrayList(tabs.all.map { it.url.orEmpty() }))
+        outState.putInt(KEY_CURRENT, tabs.currentIndex.coerceAtLeast(0))
     }
 
     override fun onDestroy() {
-        tabs.tabs.forEach { it.webView.destroy() }
+        tabs.all.forEach { destroyTab(it) }
+        tabs.clear()
+        shownTab = null
         super.onDestroy()
     }
 
@@ -111,18 +136,42 @@ class MainActivity : AppCompatActivity() {
         btnReload = findViewById(R.id.btnReload)
         btnTabs = findViewById(R.id.btnTabs)
         btnMenu = findViewById(R.id.btnMenu)
+        overview = findViewById(R.id.tabOverview)
+        btnOverviewClose = findViewById(R.id.btnOverviewClose)
+        btnCloseAll = findViewById(R.id.btnCloseAll)
+        btnNewTabOverview = findViewById(R.id.btnNewTabOverview)
+        tabGrid = findViewById(R.id.tabGrid)
     }
 
     private fun configureControls() {
-        btnBack.setOnClickListener { currentWebView?.takeIf { it.canGoBack() }?.goBack() }
-        btnForward.setOnClickListener { currentWebView?.takeIf { it.canGoForward() }?.goForward() }
-        btnReload.setOnClickListener { currentWebView?.reload() }
-        btnTabs.setOnClickListener { showTabSwitcher() }
+        btnBack.setOnClickListener { shownTab?.webView?.takeIf { it.canGoBack() }?.goBack() }
+        btnForward.setOnClickListener { shownTab?.webView?.takeIf { it.canGoForward() }?.goForward() }
+        btnReload.setOnClickListener { shownTab?.webView?.reload() }
+        btnTabs.setOnClickListener { showOverview() }
         btnMenu.setOnClickListener { showMenu() }
+
+        btnOverviewClose.setOnClickListener { hideOverview() }
+        btnNewTabOverview.setOnClickListener {
+            openTab(null)
+            hideOverview()
+        }
+        btnCloseAll.setOnClickListener { confirmCloseAll() }
+
+        gridAdapter = TabGridAdapter(
+            onSelect = { position ->
+                tabs.all.getOrNull(position)?.let {
+                    showTab(it)
+                    hideOverview()
+                }
+            },
+            onClose = { position -> tabs.all.getOrNull(position)?.let { closeTab(it) } }
+        )
+        tabGrid.layoutManager = GridLayoutManager(this, 2)
+        tabGrid.adapter = gridAdapter
 
         urlBar.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
-                currentWebView?.loadUrl(normalize(urlBar.text.toString()))
+                navigate(urlBar.text.toString())
                 urlBar.clearFocus()
                 true
             } else {
@@ -131,21 +180,176 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Ouvre un onglet avec son WebView configuré et le rend actif. */
-    private fun openTab(input: String?) {
+    // ---------------------------------------------------------------- Onglets
+
+    /**
+     * Crée un onglet et l'affiche. url = null crée un onglet vide.
+     */
+    private fun openTab(url: String?): BrumeTab {
         val webView = WebView(this)
-        val tab = tabs.newTab(webView)
+        val tab = BrumeTab(webView)
         configureWebView(webView, tab)
-        webView.loadUrl(normalize(input.orEmpty()))
+        tabs.add(tab)
+        if (url == null) {
+            webView.loadUrl(BLANK)
+        } else {
+            val target = normalize(url)
+            tab.url = target
+            webView.loadUrl(target)
+        }
+        showTab(tab)
+        return tab
     }
 
-    private fun closeCurrentTab() {
-        val tab = tabs.current ?: return
-        tabs.close(tab)
-        tab.webView.destroy()
-        if (tabs.tabs.isEmpty()) openTab(null)
+    /** Affiche un onglet : l'ancien est mis en pause et photographié, le nouveau reprend. */
+    private fun showTab(tab: BrumeTab) {
+        tabs.select(tab)
+        val previous = shownTab
+        if (previous === tab) {
+            refreshUi()
+            return
+        }
+        if (previous != null) {
+            captureThumbnail(previous)
+            previous.webView.onPause()
+        }
+        webContainer.removeAllViews()
+        webContainer.addView(
+            tab.webView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        tab.webView.onResume()
+        shownTab = tab
+        progress.visibility = View.GONE
         refreshUi()
     }
+
+    /** Ferme un onglet. S'il n'en reste aucun, on ouvre un onglet vide. */
+    private fun closeTab(tab: BrumeTab) {
+        val wasShown = tab === shownTab
+        tabs.remove(tab)
+        destroyTab(tab)
+        if (wasShown) shownTab = null
+
+        when {
+            tabs.size == 0 -> openTab(null)
+            wasShown -> tabs.current?.let { showTab(it) }
+        }
+        refreshUi()
+        renderOverview()
+    }
+
+    private fun confirmCloseAll() {
+        AlertDialog.Builder(this)
+            .setMessage(R.string.confirm_close_all)
+            .setPositiveButton(R.string.confirm_yes) { _, _ -> closeAllTabs() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun closeAllTabs() {
+        val all = tabs.all
+        tabs.clear()
+        shownTab = null
+        all.forEach { destroyTab(it) }
+        openTab(null)
+        renderOverview()
+    }
+
+    /** Libère le WebView d'un onglet : retrait de l'écran, arrêt du chargement, destruction. */
+    private fun destroyTab(tab: BrumeTab) {
+        (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
+        tab.webView.stopLoading()
+        tab.webView.destroy()
+        tab.thumbnail?.recycle()
+        tab.thumbnail = null
+    }
+
+    // ---------------------------------------------------------------- Vue d'ensemble
+
+    private fun showOverview() {
+        shownTab?.let { captureThumbnail(it) }
+        renderOverview()
+        overview.visibility = View.VISIBLE
+    }
+
+    private fun hideOverview() {
+        overview.visibility = View.GONE
+    }
+
+    private fun renderOverview() {
+        gridAdapter.submit(tabs.all, tabs.currentIndex)
+    }
+
+    /** Photographie l'onglet (version réduite) pour la vue d'ensemble. */
+    private fun captureThumbnail(tab: BrumeTab) {
+        val webView = tab.webView
+        val width = webView.width
+        val height = webView.height
+        if (width <= 0 || height <= 0 || webView.parent == null) return
+        val scale = THUMB_WIDTH.toFloat() / width
+        val bitmap = try {
+            Bitmap.createBitmap(THUMB_WIDTH, (height * scale).toInt().coerceAtLeast(1), Bitmap.Config.RGB_565)
+        } catch (e: OutOfMemoryError) {
+            return
+        }
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        canvas.scale(scale, scale)
+        webView.draw(canvas)
+        tab.thumbnail?.recycle()
+        tab.thumbnail = bitmap
+    }
+
+    // ---------------------------------------------------------------- Interface
+
+    /** Met à jour la barre d'adresse, le compteur et les boutons pour l'onglet affiché. */
+    private fun refreshUi() {
+        val tab = shownTab ?: return
+        if (!urlBar.hasFocus()) urlBar.setText(tab.url.orEmpty())
+        btnTabs.text = tabs.size.toString()
+        btnBack.isEnabled = tab.webView.canGoBack()
+        btnForward.isEnabled = tab.webView.canGoForward()
+    }
+
+    private fun navigate(input: String) {
+        val tab = shownTab ?: return
+        val target = normalize(input)
+        tab.url = target
+        tab.webView.loadUrl(target)
+    }
+
+    private fun showMenu() {
+        val popup = PopupMenu(this, btnMenu)
+        popup.menuInflater.inflate(R.menu.main_menu, popup.menu)
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.menu_new_tab -> openTab(null)
+                R.id.menu_close_tab -> shownTab?.let { closeTab(it) }
+                R.id.menu_reload -> shownTab?.webView?.reload()
+                R.id.menu_about -> showAbout()
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun showAbout() {
+        // Version du WebView système : utile pour savoir si le moteur est assez récent
+        val pkg = WebView.getCurrentWebViewPackage()
+        val webViewInfo = if (pkg == null) {
+            getString(R.string.webview_unknown)
+        } else {
+            "${pkg.packageName} ${pkg.versionName}"
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.menu_about)
+            .setMessage(getString(R.string.about_text, BuildConfig.VERSION_NAME, webViewInfo))
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- WebView
 
     /**
      * Durcissement léger du WebView système : JavaScript et DOM storage activés
@@ -182,7 +386,7 @@ class MainActivity : AppCompatActivity() {
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (tab !== tabs.current) return
+                if (tab !== shownTab) return
                 progress.progress = newProgress
                 progress.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
             }
@@ -195,67 +399,6 @@ class MainActivity : AppCompatActivity() {
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             startDownload(url, userAgent, contentDisposition, mimeType)
         }
-    }
-
-    /** Met à jour la barre d'adresse, les boutons et le compteur d'onglets pour l'onglet actif. */
-    private fun refreshUi() {
-        val tab = tabs.current ?: return
-        if (!urlBar.hasFocus()) urlBar.setText(tab.webView.url.orEmpty())
-        btnTabs.text = tabs.tabs.size.toString()
-        btnBack.isEnabled = tab.webView.canGoBack()
-        btnForward.isEnabled = tab.webView.canGoForward()
-    }
-
-    private fun showTabSwitcher() {
-        val titles = tabs.tabs
-            .map { it.title.ifBlank { getString(R.string.new_tab) } }
-            .toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle(R.string.tabs_title)
-            .setItems(titles) { _, which ->
-                tabs.select(tabs.tabs[which])
-                refreshUi()
-            }
-            .setPositiveButton(R.string.menu_new_tab) { _, _ ->
-                openTab(null)
-                refreshUi()
-            }
-            .show()
-    }
-
-    private fun showMenu() {
-        val items = arrayOf(
-            getString(R.string.menu_new_tab),
-            getString(R.string.menu_close_tab),
-            getString(R.string.menu_reload),
-            getString(R.string.menu_about)
-        )
-        AlertDialog.Builder(this)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> openTab(null)
-                    1 -> closeCurrentTab()
-                    2 -> currentWebView?.reload()
-                    3 -> showAbout()
-                }
-                refreshUi()
-            }
-            .show()
-    }
-
-    private fun showAbout() {
-        // Version du WebView système : utile pour savoir si le moteur est assez récent
-        val pkg = WebView.getCurrentWebViewPackage()
-        val webViewInfo = if (pkg == null) {
-            getString(R.string.webview_unknown)
-        } else {
-            "${pkg.packageName} ${pkg.versionName}"
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.menu_about)
-            .setMessage(getString(R.string.about_text, BuildConfig.VERSION_NAME, webViewInfo))
-            .setPositiveButton(android.R.string.ok, null)
-            .show()
     }
 
     /** Transforme la saisie en URL : adresse directe, ou recherche sinon. */
@@ -298,9 +441,6 @@ class MainActivity : AppCompatActivity() {
 
     private inner class BrumeClient(private val tab: BrumeTab) : WebViewClient() {
 
-        private val isCurrent: Boolean
-            get() = tab === tabs.current
-
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val uri = request.url
             val scheme = uri.scheme
@@ -311,11 +451,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            if (isCurrent) refreshUi()
+            tab.url = url.takeUnless { it == BLANK }
+            if (tab === shownTab) refreshUi()
         }
 
         override fun onPageFinished(view: WebView, url: String) {
-            if (isCurrent) refreshUi()
+            tab.url = url.takeUnless { it == BLANK }
+            if (tab === shownTab) refreshUi()
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -331,8 +473,10 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val HOME_PAGE = "https://duckduckgo.com/"
         private const val SEARCH_URL = "https://duckduckgo.com/?q="
+        private const val BLANK = "about:blank"
         private const val KEY_URLS = "tab_urls"
         private const val KEY_CURRENT = "tab_current"
+        private const val THUMB_WIDTH = 288
         private const val USER_AGENT_FIREFOX_ANDROID =
             "Mozilla/5.0 (Android 10; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0"
     }
