@@ -1,14 +1,29 @@
 package com.lh.brume
 
 import android.graphics.Bitmap
+import android.os.Bundle
 import android.webkit.WebView
 
 /**
- * Un onglet : son WebView, son titre, son adresse (null = onglet vide)
- * et un aperçu pour la vue d'ensemble.
+ * Un onglet.
+ *
+ * Le WebView est créé à la demande (chargement paresseux) et peut être libéré quand l'onglet
+ * est caché. Dans ce cas, l'historique est gardé dans [savedState] et l'aperçu dans [thumbnail],
+ * si bien que l'onglet reste affiché dans la vue d'ensemble et retrouve sa navigation.
+ *
+ * url = null : onglet vide.
  */
-class BrumeTab(val webView: WebView) {
+class BrumeTab(url: String?) {
+    var url: String? = url
     var title: String = ""
-    var url: String? = null
     var thumbnail: Bitmap? = null
+
+    /** WebView vivant, ou null si l'onglet est libéré (ou pas encore ouvert). */
+    var webView: WebView? = null
+
+    /** État de navigation sauvegardé à la libération du WebView. */
+    var savedState: Bundle? = null
+
+    /** Ordre d'utilisation, pour libérer en premier les onglets les moins utilisés. */
+    var lastUsed: Long = 0L
 }

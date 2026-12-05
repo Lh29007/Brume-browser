@@ -3,6 +3,7 @@ package com.lh.brume
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -44,8 +45,11 @@ class MainActivity : AppCompatActivity() {
 
     private val tabs = TabStore<BrumeTab>()
 
-    /** Onglet actuellement attaché à l'écran (peut différer de tabs.current pendant une transition). */
+    /** Onglet actuellement attaché à l'écran. */
     private var shownTab: BrumeTab? = null
+
+    /** Compteur d'utilisation, pour savoir quels onglets cachés libérer en premier. */
+    private var useCounter = 0L
 
     private lateinit var webContainer: FrameLayout
     private lateinit var urlBar: EditText
@@ -90,8 +94,8 @@ class MainActivity : AppCompatActivity() {
 
         val savedUrls = savedInstanceState?.getStringArrayList(KEY_URLS)
         if (!savedUrls.isNullOrEmpty()) {
-            // Restauration : chaque onglet est rechargé à partir de son URL (l'historique interne est perdu)
-            savedUrls.forEach { saved -> openTab(saved.ifEmpty { null }) }
+            // Restauration paresseuse : on crée les onglets sans WebView, seul l'onglet affiché est chargé
+            savedUrls.forEach { saved -> tabs.add(BrumeTab(saved.ifEmpty { null })) }
             val index = savedInstanceState?.getInt(KEY_CURRENT, 0) ?: 0
             tabs.all.getOrNull(index)?.let { showTab(it) }
         } else {
@@ -107,11 +111,25 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         shownTab?.webView?.onPause()
+        // Les timers JS sont globaux au WebView : on les suspend quand l'app n'est plus visible
+        shownTab?.webView?.pauseTimers()
     }
 
     override fun onResume() {
         super.onResume()
+        shownTab?.webView?.resumeTimers()
         shownTab?.webView?.onResume()
+    }
+
+    /**
+     * Pression mémoire : Android demande de libérer de la RAM (ou l'app est passée en arrière-plan).
+     * On libère tous les onglets cachés ; ils seront rechargés depuis leur historique à l'affichage.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            tabs.all.filter { it !== shownTab }.forEach { discardTab(it) }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -121,7 +139,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        tabs.all.forEach { destroyTab(it) }
+        tabs.all.forEach { releaseWebView(it) }
         tabs.clear()
         shownTab = null
         super.onDestroy()
@@ -182,53 +200,105 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- Onglets
 
-    /**
-     * Crée un onglet et l'affiche. url = null crée un onglet vide.
-     */
+    /** Crée un onglet et l'affiche. url = null crée un onglet vide. */
     private fun openTab(url: String?): BrumeTab {
-        val webView = WebView(this)
-        val tab = BrumeTab(webView)
-        configureWebView(webView, tab)
+        val tab = BrumeTab(url?.let { normalize(it) })
         tabs.add(tab)
-        if (url == null) {
-            webView.loadUrl(BLANK)
-        } else {
-            val target = normalize(url)
-            tab.url = target
-            webView.loadUrl(target)
-        }
         showTab(tab)
         return tab
     }
 
-    /** Affiche un onglet : l'ancien est mis en pause et photographié, le nouveau reprend. */
+    /**
+     * Affiche un onglet. L'onglet précédent est photographié et mis en pause ;
+     * le WebView de celui-ci est créé si besoin, puis le nombre de WebView vivants est limité.
+     */
     private fun showTab(tab: BrumeTab) {
         tabs.select(tab)
+        tab.lastUsed = ++useCounter
+
         val previous = shownTab
         if (previous === tab) {
             refreshUi()
             return
         }
-        if (previous != null) {
+        previous?.webView?.let {
             captureThumbnail(previous)
-            previous.webView.onPause()
+            it.onPause()
         }
+
+        val webView = ensureWebView(tab)
         webContainer.removeAllViews()
         webContainer.addView(
-            tab.webView,
+            webView,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
-        tab.webView.onResume()
+        webView.onResume()
         shownTab = tab
         progress.visibility = View.GONE
+
+        limitLiveWebViews()
         refreshUi()
+    }
+
+    /**
+     * Retourne le WebView de l'onglet en le créant si nécessaire.
+     * Si un état a été sauvegardé, l'historique est restauré ; sinon l'URL est chargée.
+     */
+    private fun ensureWebView(tab: BrumeTab): WebView {
+        tab.webView?.let { return it }
+
+        val webView = WebView(this)
+        configureWebView(webView, tab)
+        tab.webView = webView
+
+        val state = tab.savedState
+        tab.savedState = null
+        val restored = state != null && webView.restoreState(state) != null
+        if (!restored) webView.loadUrl(tab.url ?: BLANK)
+        return webView
+    }
+
+    /**
+     * Garde au plus MAX_HIDDEN_WEBVIEWS WebView cachés en mémoire.
+     * Les plus anciens sont libérés, leur historique est sauvegardé.
+     */
+    private fun limitLiveWebViews() {
+        val hiddenLive = tabs.all
+            .filter { it.webView != null && it !== shownTab }
+            .sortedBy { it.lastUsed }
+        val excess = hiddenLive.size - MAX_HIDDEN_WEBVIEWS
+        if (excess > 0) {
+            hiddenLive.take(excess).forEach { discardTab(it) }
+        }
+    }
+
+    /**
+     * Libère le WebView d'un onglet caché en gardant son historique (et son aperçu).
+     * Il sera recréé et restauré à la prochaine ouverture.
+     */
+    private fun discardTab(tab: BrumeTab) {
+        val webView = tab.webView ?: return
+        webView.url?.takeUnless { it == BLANK }?.let { tab.url = it }
+        tab.savedState = Bundle().also { webView.saveState(it) }
+        releaseWebView(tab)
+    }
+
+    /** Détruit le WebView d'un onglet (sans sauvegarder l'historique). */
+    private fun releaseWebView(tab: BrumeTab) {
+        val webView = tab.webView ?: return
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.stopLoading()
+        webView.destroy()
+        tab.webView = null
     }
 
     /** Ferme un onglet. S'il n'en reste aucun, on ouvre un onglet vide. */
     private fun closeTab(tab: BrumeTab) {
         val wasShown = tab === shownTab
         tabs.remove(tab)
-        destroyTab(tab)
+        releaseWebView(tab)
+        tab.thumbnail?.recycle()
+        tab.thumbnail = null
         if (wasShown) shownTab = null
 
         when {
@@ -251,18 +321,13 @@ class MainActivity : AppCompatActivity() {
         val all = tabs.all
         tabs.clear()
         shownTab = null
-        all.forEach { destroyTab(it) }
+        all.forEach { tab ->
+            releaseWebView(tab)
+            tab.thumbnail?.recycle()
+            tab.thumbnail = null
+        }
         openTab(null)
         renderOverview()
-    }
-
-    /** Libère le WebView d'un onglet : retrait de l'écran, arrêt du chargement, destruction. */
-    private fun destroyTab(tab: BrumeTab) {
-        (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
-        tab.webView.stopLoading()
-        tab.webView.destroy()
-        tab.thumbnail?.recycle()
-        tab.thumbnail = null
     }
 
     // ---------------------------------------------------------------- Vue d'ensemble
@@ -283,7 +348,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Photographie l'onglet (version réduite) pour la vue d'ensemble. */
     private fun captureThumbnail(tab: BrumeTab) {
-        val webView = tab.webView
+        val webView = tab.webView ?: return
         val width = webView.width
         val height = webView.height
         if (width <= 0 || height <= 0 || webView.parent == null) return
@@ -308,15 +373,16 @@ class MainActivity : AppCompatActivity() {
         val tab = shownTab ?: return
         if (!urlBar.hasFocus()) urlBar.setText(tab.url.orEmpty())
         btnTabs.text = tabs.size.toString()
-        btnBack.isEnabled = tab.webView.canGoBack()
-        btnForward.isEnabled = tab.webView.canGoForward()
+        val webView = tab.webView
+        btnBack.isEnabled = webView?.canGoBack() == true
+        btnForward.isEnabled = webView?.canGoForward() == true
     }
 
     private fun navigate(input: String) {
         val tab = shownTab ?: return
         val target = normalize(input)
         tab.url = target
-        tab.webView.loadUrl(target)
+        ensureWebView(tab).loadUrl(target)
     }
 
     private fun showMenu() {
@@ -476,7 +542,11 @@ class MainActivity : AppCompatActivity() {
         private const val BLANK = "about:blank"
         private const val KEY_URLS = "tab_urls"
         private const val KEY_CURRENT = "tab_current"
-        private const val THUMB_WIDTH = 288
+        private const val THUMB_WIDTH = 240
+
+        /** Nombre maximal de WebView cachés gardés en mémoire (en plus de l'onglet affiché). */
+        private const val MAX_HIDDEN_WEBVIEWS = 2
+
         private const val USER_AGENT_FIREFOX_ANDROID =
             "Mozilla/5.0 (Android 10; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0"
     }
